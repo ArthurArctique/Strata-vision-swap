@@ -23,6 +23,12 @@ struct NcxImgSig {
     int n_tokens = 0;
 };
 
+// NCX_VISION_SWAP=1: with --vision-mode cpu, run each image on the GPU inside expert slots lent for the time of the encode
+static bool ncx_vision_swap_on() {
+    const char* v = std::getenv("NCX_VISION_SWAP");
+    return v && std::atoi(v) != 0;
+}
+
 static bool ncx_hash_file(const std::string& path, uint64_t& hash_out, uint64_t& bytes_out) {
     std::FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) return false;
@@ -582,7 +588,22 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                 int ih = 0, iw = 0, gh = 0, gw = 0;
                 std::string verr;
                 std::vector<uint16_t> emb;
-                if (!ncx_load_image_rgb(image_paths[k], 0, 0, chw, &ih, &iw) || !vis->encode(chw.data(), ih, iw, emb, gh, gw, verr)) {
+                const double tv0 = now_s();
+                bool ok = ncx_load_image_rgb(image_paths[k], 0, 0, chw, &ih, &iw);
+                bool swapped = false;
+                if (ok && vis->can_lend()) {
+                    const double tv1 = now_s();
+                    const size_t need = vis->lent_bytes(ih, iw);
+                    uint8_t* mem = e.lend_hot_tail(need);
+                    if (!mem) verr = "the expert pool is too small";
+                    swapped = mem && vis->encode_lent(mem, need, chw.data(), ih, iw, emb, gh, gw, verr);
+                    if (swapped)
+                        std::fprintf(stderr, "[vision-swap] image %dx%d on the GPU: %.2f GiB lent by %zu experts, read %.0f ms, encoded in %.0f ms\n",
+                                     iw, ih, need / 1073741824.0, e.lent_ev.size(), 1e3 * (tv1 - tv0), 1e3 * (now_s() - tv1));
+                    else
+                        std::fprintf(stderr, "[vision-swap] image %dx%d (%.2f GiB) goes to the CPU: %s\n", iw, ih, need / 1073741824.0, verr.c_str());
+                }
+                if (!ok || (!swapped && !vis->encode(chw.data(), ih, iw, emb, gh, gw, verr))) {
                     std::printf("ERR image_failed %s\n", verr.c_str());
                     bad = true;
                     break;
@@ -592,6 +613,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                 all.insert(all.end(), emb.begin(), emb.end());
                 new_live_imgs.push_back(NcxImgSig{req_img_h[k], req_img_b[k], nt});
             }
+            e.take_back_hot_tail();
             if (bad) { std::fflush(stdout); continue; }
             size_t n10_tail = 0;
             for (size_t i = chosen_pc; i < ids.size(); ++i) n10_tail += (ids[i] == 10);
@@ -662,7 +684,9 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
         int o = reused;
         bool stopped = false;
         double last_pp = t0;
-        const int ppc = has_new_img_tokens ? tmax : e.pp_begin(n - o, tmax);  // sp-pp-pool: big prefill chunk on the row scratch borrowed from the cold hot slots (restored by the first decode step)
+        // NCX_IMG_PP=0|1: read prompts with new images in the big chunks of a text prompt too (default: with the vision swap)
+        static const bool img_pp = std::getenv("NCX_IMG_PP") ? std::atoi(std::getenv("NCX_IMG_PP")) != 0 : ncx_vision_swap_on();
+        const int ppc = has_new_img_tokens && !img_pp ? tmax : e.pp_begin(n - o, tmax);  // sp-pp-pool: big prefill chunk on the row scratch borrowed from the cold hot slots (restored by the first decode step)
         while (o < n) {
             int T = std::min(ppc, n - o);
             const int to4k = 4096 - (o % 4096);

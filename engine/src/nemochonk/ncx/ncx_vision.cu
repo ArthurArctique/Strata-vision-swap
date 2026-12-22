@@ -237,11 +237,28 @@ struct GpuVision {
     size_t wscr_elems = 0;
     void* act = nullptr;  // activations (grown on demand)
     size_t act_bytes = 0;
+    // Lent mode (vision swap): src is set, nothing is allocated here. load() only records where every tensor goes; bind() places
+    // them in the block lent for one image. Layer weights alternate between two buffers, so layer l + 1 uploads while l computes.
+    struct Up {
+        const ncx::Tensor* t;
+        void** dst;
+    };
+    const ncx::Pack* src = nullptr;
+    std::vector<Up> ups_static;
+    std::vector<std::vector<Up>> ups_layer;
+    size_t static_bytes = 0, layer_bytes = 0;
+    cudaStream_t sc = nullptr;                    // weight uploads
+    cudaEvent_t ev_up[2] = {}, ev_done[2] = {};   // buffer b holds the weights of its layer / its layer has been computed
+
+    static size_t al(size_t b) { return (b + 255) / 256 * 256; }
+    size_t wscr_bytes() const { return al(wscr_elems * (fp32 ? 4 : 2)); }
 
     ~GpuVision() {
         cudaSetDevice(dev);
+        for (cudaEvent_t e : {ev_up[0], ev_up[1], ev_done[0], ev_done[1]}) if (e) cudaEventDestroy(e);
+        if (sc) cudaStreamDestroy(sc);
         for (void* p : allocs) cudaFree(p);
-        if (act) cudaFree(act);
+        if (act && !src) cudaFree(act);
         if (cb) cublasDestroy(cb);
         if (st) cudaStreamDestroy(st);
     }
@@ -266,7 +283,12 @@ struct GpuVision {
             }
             return t;
         };
+        std::vector<Up>* ups = &ups_static;
         auto upload = [&](const ncx::Tensor* t, void** dst) -> bool {
+            if (src) {
+                ups->push_back({t, dst});
+                return true;
+            }
             if (!dalloc(dst, t->bytes, err)) return false;
             VCK(cudaMemcpy(*dst, pk.ptr(*t), t->bytes, cudaMemcpyHostToDevice));
             return true;
@@ -299,15 +321,18 @@ struct GpuVision {
         };
         bool ok = bmat("vision_encoder.patch_conv.weight", patch) && f32("vision_encoder.ln_pre.weight", &ln_pre);
         layers.resize(30);
+        ups_layer.resize(layers.size());
         for (int l = 0; ok && l < 30; ++l) {
             const std::string p = "vision_encoder.transformer.layers." + std::to_string(l) + ".";
             Layer& L = layers[(size_t)l];
+            ups = &ups_layer[(size_t)l];
             ok = f32(p + "attention_norm.weight", &L.attn_norm) && f32(p + "ffn_norm.weight", &L.ffn_norm) &&
                  qmat(p + "attention.wq.weight", L.wq) && qmat(p + "attention.wk.weight", L.wk) &&
                  qmat(p + "attention.wv.weight", L.wv) && qmat(p + "attention.wo.weight", L.wo) &&
                  qmat(p + "feed_forward.w1.weight", L.w1) && qmat(p + "feed_forward.w2.weight", L.w2) &&
                  qmat(p + "feed_forward.w3.weight", L.w3);
         }
+        ups = &ups_static;
         ok = ok && f32("pre_mm_projector_norm.weight", &pre_mm) && bmat("patch_merger.merging_layer.weight", merger) &&
              bmat("vision_language_adapter.w_in.weight", w_in) && bmat("vision_language_adapter.w_out.weight", w_out);
         if (!ok) return false;
@@ -315,13 +340,76 @@ struct GpuVision {
             err = "vision pack: unexpected projector shapes";
             return false;
         }
+        if (src) {
+            for (const Up& u : ups_static) static_bytes += al(u.t->bytes);
+            for (const auto& lu : ups_layer) {
+                size_t b = 0;
+                for (const Up& u : lu) b += al(u.t->bytes);
+                layer_bytes = std::max(layer_bytes, b);
+            }
+            VCK(cudaStreamCreateWithFlags(&sc, cudaStreamNonBlocking));
+            for (cudaEvent_t* e : {&ev_up[0], &ev_up[1], &ev_done[0], &ev_done[1]}) VCK(cudaEventCreateWithFlags(e, cudaEventDisableTiming));
+            return true;
+        }
         if (!dalloc(&wscr, wscr_elems * (fp32 ? 4 : 2), err)) return false;
+        if (!dalloc((void**)&d_fr, 64 * sizeof(float), err)) return false;
+        return upload_rope_freqs(err);
+    }
+    bool upload_rope_freqs(std::string& err) {
         float fr[64];
         for (int j = 0; j < 64; ++j) fr[j] = 1.0f / std::pow(10000.0f, (float)(2 * j) / 128.0f);
-        if (!dalloc((void**)&d_fr, sizeof(fr), err)) return false;
         VCK(cudaMemcpy(d_fr, fr, sizeof(fr), cudaMemcpyHostToDevice));
         VCK(cudaGetLastError());
         return true;
+    }
+
+    // ---- lent mode ----
+    size_t lent_bytes(int h, int w) const {
+        return static_bytes + 2 * layer_bytes + wscr_bytes() + al(64 * sizeof(float)) + act_plan(h, w, fp32 ? 4 : 2).bytes;
+    }
+    bool bind(uint8_t* mem, size_t bytes, std::string& err) {
+        VCK(cudaSetDevice(dev));
+        size_t off = 0;
+        auto take = [&](size_t b) {
+            uint8_t* p = mem + off;
+            off += al(b);
+            return p;
+        };
+        for (const Up& u : ups_static) *u.dst = take(u.t->bytes);
+        for (size_t b = 0; b < 2; ++b) {
+            uint8_t* buf = take(layer_bytes);
+            for (size_t l = b; l < ups_layer.size(); l += 2) {
+                size_t o = 0;
+                for (const Up& u : ups_layer[l]) {
+                    *u.dst = buf + o;
+                    o += al(u.t->bytes);
+                }
+            }
+        }
+        wscr = take(wscr_bytes());
+        d_fr = (float*)take(64 * sizeof(float));
+        if (off > bytes) {
+            err = "vision swap: the lent block is too small";
+            return false;
+        }
+        act = mem + off;
+        act_bytes = bytes - off;
+        for (const Up& u : ups_static) VCK(cudaMemcpyAsync(*u.dst, src->ptr(*u.t), u.t->bytes, cudaMemcpyHostToDevice, st));
+        return upload_rope_freqs(err);
+    }
+    bool stream_layer(size_t l, std::string& err) {
+        const size_t b = l & 1;
+        if (l >= 2) VCK(cudaStreamWaitEvent(sc, ev_done[b], 0));  // layer l - 2 has finished with this buffer
+        for (const Up& u : ups_layer[l]) VCK(cudaMemcpyAsync(*u.dst, src->ptr(*u.t), u.t->bytes, cudaMemcpyHostToDevice, sc));
+        VCK(cudaEventRecord(ev_up[b], sc));
+        return true;
+    }
+    // the block goes back to its owner: wait for everything queued on it (also after an error) and forget it
+    void unbind() {
+        if (sc) (void)cudaStreamSynchronize(sc);
+        if (st) (void)cudaStreamSynchronize(st);
+        act = nullptr;
+        act_bytes = 0;
     }
 
     // Y[M, N] = X[M, K] W^T, fp32 accumulate (no TF32)
@@ -353,6 +441,33 @@ struct GpuVision {
         return fp32 ? encode_t<float>(chw, h, w, out, ms, err) : encode_t<bf16>(chw, h, w, out, ms, err);
     }
 
+    // offsets of the activation buffers for an h x w image (E: bytes per activation)
+    struct ActPlan {
+        int hc = 1;  // attention heads per pass
+        size_t img = 0, pt = 0, hid = 0, xn = 0, q = 0, k = 0, v = 0, ao = 0, a = 0, b = 0, s = 0, p = 0, unf = 0, mg = 0, ai = 0, yo = 0, ob = 0;
+        size_t bytes = 0;
+    };
+    static ActPlan act_plan(int h, int w, size_t E) {
+        const int n = (h / 14) * (w / 14), D = 2048, FF = 6144, nt = (h / 28) * (w / 28);
+        ActPlan o;
+        // attention score chunk: heads per pass so that S (fp32) + P stay under ~1 GiB
+        const size_t nn = (size_t)n * n;
+        o.hc = (int)std::max<size_t>(1, std::min<size_t>(16, (size_t)(1ull << 30) / (nn * (4 + E))));
+        while (16 % o.hc) --o.hc;
+        auto take = [&](size_t b) {
+            const size_t at = o.bytes;
+            o.bytes += al(b);
+            return at;
+        };
+        const size_t nd = (size_t)n * D * E, nf = (size_t)n * FF * E;
+        o.img = take((size_t)3 * h * w * 4), o.pt = take((size_t)n * 588 * E), o.hid = take(nd), o.xn = take(nd);
+        o.q = take(nd), o.k = take(nd), o.v = take(nd), o.ao = take(nd), o.a = take(nf), o.b = take(nf);
+        o.s = take(nn * o.hc * 4), o.p = take(nn * o.hc * E), o.unf = take((size_t)nt * 4 * D * E);
+        o.mg = take((size_t)nt * D * E), o.ai = take((size_t)nt * 3072 * E), o.yo = take((size_t)nt * 3072 * E);
+        o.ob = take((size_t)nt * 3072 * 2);
+        return o;
+    }
+
     template <typename T>
     bool encode_t(const float* chw, int h, int w, std::vector<uint16_t>& out, double ms[4], std::string& err) {
         VCK(cudaSetDevice(dev));
@@ -360,36 +475,27 @@ struct GpuVision {
         const int gh = hp / 2, gw = wp / 2, nt = gh * gw;
         const float eps = 1e-5f;
         const size_t E = sizeof(T);
-        // attention score chunk: heads per pass so that S (fp32) + P stay under ~1 GiB
         const size_t nn = (size_t)n * n;
-        int hc = (int)std::max<size_t>(1, std::min<size_t>(16, (size_t)(1ull << 30) / (nn * (4 + E))));
-        while (16 % hc) --hc;
-        size_t off = 0;
-        auto take = [&](size_t b) {
-            size_t o = off;
-            off += (b + 255) / 256 * 256;
-            return o;
-        };
-        const size_t nd = (size_t)n * D * E, nf = (size_t)n * FF * E;
-        const size_t o_img = take((size_t)3 * h * w * 4), o_pt = take((size_t)n * 588 * E), o_hid = take(nd), o_xn = take(nd),
-                     o_q = take(nd), o_k = take(nd), o_v = take(nd), o_ao = take(nd), o_a = take(nf), o_b = take(nf),
-                     o_s = take(nn * hc * 4), o_p = take(nn * hc * E), o_unf = take((size_t)nt * 4 * D * E),
-                     o_mg = take((size_t)nt * D * E), o_ai = take((size_t)nt * 3072 * E), o_yo = take((size_t)nt * 3072 * E),
-                     o_ob = take((size_t)nt * 3072 * 2);
-        if (off > act_bytes) {
+        const ActPlan o = act_plan(h, w, E);
+        const int hc = o.hc;
+        if (o.bytes > act_bytes) {
+            if (src) {
+                err = "vision swap: the lent block is too small for this image";
+                return false;
+            }
             if (act) cudaFree(act);
             act = nullptr;
             act_bytes = 0;
-            VCK(cudaMalloc(&act, off));
-            act_bytes = off;
+            VCK(cudaMalloc(&act, o.bytes));
+            act_bytes = o.bytes;
         }
         uint8_t* base = (uint8_t*)act;
-        float* d_img = (float*)(base + o_img);
-        T *pt = (T*)(base + o_pt), *hid = (T*)(base + o_hid), *xn = (T*)(base + o_xn), *q = (T*)(base + o_q), *k = (T*)(base + o_k),
-          *v = (T*)(base + o_v), *ao = (T*)(base + o_ao), *a = (T*)(base + o_a), *b = (T*)(base + o_b), *P = (T*)(base + o_p),
-          *unf = (T*)(base + o_unf), *mg = (T*)(base + o_mg), *ai = (T*)(base + o_ai), *yo = (T*)(base + o_yo);
-        float* S = (float*)(base + o_s);
-        bf16* ob = (bf16*)(base + o_ob);
+        float* d_img = (float*)(base + o.img);
+        T *pt = (T*)(base + o.pt), *hid = (T*)(base + o.hid), *xn = (T*)(base + o.xn), *q = (T*)(base + o.q), *k = (T*)(base + o.k),
+          *v = (T*)(base + o.v), *ao = (T*)(base + o.ao), *a = (T*)(base + o.a), *b = (T*)(base + o.b), *P = (T*)(base + o.p),
+          *unf = (T*)(base + o.unf), *mg = (T*)(base + o.mg), *ai = (T*)(base + o.ai), *yo = (T*)(base + o.yo);
+        float* S = (float*)(base + o.s);
+        bf16* ob = (bf16*)(base + o.ob);
 
         const double t0 = now_ms();
         VCK(cudaMemcpyAsync(d_img, chw, (size_t)3 * h * w * 4, cudaMemcpyHostToDevice, st));
@@ -402,7 +508,10 @@ struct GpuVision {
         const float scale = 1.0f / std::sqrt(128.0f), one = 1.f, zero = 0.f;
         const unsigned g_nd = grid_for((size_t)n * D), g_nf = grid_for((size_t)n * FF);
         const cudaDataType_t dt = DT<T>::v;
-        for (const Layer& L : layers) {
+        if (src && !stream_layer(0, err)) return false;
+        for (size_t li = 0; li < layers.size(); ++li) {
+            const Layer& L = layers[li];
+            if (src) VCK(cudaStreamWaitEvent(st, ev_up[li & 1], 0));
             k_rmsnorm<T><<<n, 256, 0, st>>>(hid, L.attn_norm, D, eps, xn);
             if (!qlinear<T>(L.wq, xn, n, q, err) || !qlinear<T>(L.wk, xn, n, k, err) || !qlinear<T>(L.wv, xn, n, v, err)) return false;
             k_rope<T><<<(n * 1024 + 255) / 256, 256, 0, st>>>(q, n, wp, d_fr);
@@ -423,6 +532,10 @@ struct GpuVision {
             k_swiglu<T><<<g_nf, 256, 0, st>>>(a, b, (size_t)n * FF);
             if (!qlinear<T>(L.w2, a, n, q, err)) return false;
             k_add<T><<<g_nd, 256, 0, st>>>(hid, q, (size_t)n * D);
+            if (src) {
+                VCK(cudaEventRecord(ev_done[li & 1], st));
+                if (li + 1 < layers.size() && !stream_layer(li + 1, err)) return false;
+            }
         }
         VCK(cudaGetLastError());
         VCK(cudaStreamSynchronize(st));
@@ -464,6 +577,8 @@ struct NcxVisionImpl {
     bool gpu = false;
     std::unique_ptr<GpuVision> g;
     std::unique_ptr<ncxv::CpuVision> c;
+    std::unique_ptr<ncx::Pack> lent_pk;  // vision swap: the pack stays mapped, its weights are streamed for every image
+    std::unique_ptr<GpuVision> lent;     // declared after lent_pk: destroyed first
 };
 
 NcxVision::NcxVision() {}
@@ -512,6 +627,48 @@ bool NcxVision::encode(const float* chw, int h, int w, std::vector<uint16_t>& ou
     }
     grid_h = h / 28, grid_w = w / 28;
     return impl->gpu ? impl->g->encode(chw, h, w, out, last_ms, err) : impl->c->encode(chw, h, w, out, last_ms, err);
+}
+
+bool NcxVision::open_lent(const std::string& vision_pack, std::string& err) {
+    err.clear();
+    if (!impl) impl.reset(new NcxVisionImpl());
+    impl->lent.reset();
+    impl->lent_pk.reset(new ncx::Pack());
+    if (!impl->lent_pk->open(vision_pack, err)) {
+        impl->lent_pk.reset();
+        return false;
+    }
+    std::unique_ptr<GpuVision> v(new GpuVision());
+    v->dev = cuda_device;
+    v->fp32 = fp32_activations;
+    v->tf32 = allow_tf32;
+    v->src = impl->lent_pk.get();
+    if (!v->load(*impl->lent_pk, err)) {
+        v.reset();
+        impl->lent_pk.reset();
+        return false;
+    }
+    impl->lent = std::move(v);
+    return true;
+}
+bool NcxVision::can_lend() const { return impl && impl->lent; }
+size_t NcxVision::lent_bytes(int h, int w) const { return can_lend() ? impl->lent->lent_bytes(h, w) : 0; }
+bool NcxVision::encode_lent(void* mem, size_t mem_bytes, const float* chw, int h, int w, std::vector<uint16_t>& out, int& grid_h, int& grid_w,
+                            std::string& err) {
+    err.clear();
+    if (!can_lend() || !mem) {
+        err = "vision swap not available";
+        return false;
+    }
+    if (h <= 0 || w <= 0 || h % 28 || w % 28) {
+        err = "image size must be a positive multiple of 28 (got " + std::to_string(h) + "x" + std::to_string(w) + ")";
+        return false;
+    }
+    GpuVision& v = *impl->lent;
+    const bool ok = v.bind((uint8_t*)mem, mem_bytes, err) && v.encode(chw, h, w, out, last_ms, err);
+    v.unbind();
+    if (ok) grid_h = h / 28, grid_w = w / 28;
+    return ok;
 }
 
 size_t NcxVision::vram_bytes() const {

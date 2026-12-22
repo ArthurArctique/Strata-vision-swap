@@ -47,6 +47,15 @@ struct NcxVision {
     // out_bf16: n_tokens*3072 bf16 bit patterns; grid_h = h/28, grid_w = w/28 (merged grid).
     bool encode(const float* rgb_chw_normalized, int h, int w, std::vector<uint16_t>& out_bf16, int& grid_h, int& grid_w,
                 std::string& err);
+    // Vision swap: run single images on the GPU inside device memory lent by the caller, while this object stays the CPU
+    // encoder. open_lent() prepares it (stream + cuBLAS handle, no weights and no activations are allocated), encode_lent()
+    // streams the weights layer by layer from the pack through two buffers of the lent block. Same kernels, precision and
+    // GEMM shapes as the GPU path. The lent block holds nothing useful once encode_lent() returns.
+    bool open_lent(const std::string& vision_pack, std::string& err);
+    bool can_lend() const;
+    size_t lent_bytes(int h, int w) const;  // device bytes encode_lent() needs for an h x w image
+    bool encode_lent(void* mem, size_t mem_bytes, const float* rgb_chw_normalized, int h, int w, std::vector<uint16_t>& out_bf16,
+                     int& grid_h, int& grid_w, std::string& err);
     size_t vram_bytes() const;  // weights + scratch held on the GPU
     size_t ram_bytes() const;   // weights + scratch held in host RAM
     bool on_gpu() const;
