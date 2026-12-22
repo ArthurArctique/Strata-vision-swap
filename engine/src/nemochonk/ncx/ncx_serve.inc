@@ -583,7 +583,8 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             std::vector<uint16_t> all;
             size_t total_new = 0;
             bool bad = false;
-            for (size_t k = img_skip; k < image_paths.size(); ++k) {
+            const double ti0 = now_s();
+            for (size_t k = img_skip; k < image_paths.size() && !stop_req(); ++k) {
                 std::vector<float> chw;
                 int ih = 0, iw = 0, gh = 0, gw = 0;
                 std::string verr;
@@ -595,7 +596,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                     const double tv1 = now_s();
                     const size_t need = vis->lent_bytes(ih, iw);
                     uint8_t* mem = e.lend_hot_tail(need);
-                    if (!mem) verr = "the expert pool is too small";
+                    if (!mem) verr = "the expert pool cannot lend that much";
                     swapped = mem && vis->encode_lent(mem, need, chw.data(), ih, iw, emb, gh, gw, verr);
                     if (swapped)
                         std::fprintf(stderr, "[vision-swap] image %dx%d on the GPU: %.2f GiB lent by %zu experts, read %.0f ms, encoded in %.0f ms\n",
@@ -615,6 +616,11 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             }
             e.take_back_hot_tail();
             if (bad) { std::fflush(stdout); continue; }
+            if (img_skip < image_paths.size() && stop_req()) {  // cancelled before or during the encode: nothing was forwarded, the live context is intact
+                std::printf("DONE 0 %d %.2f 0.00 stopped 0 0 0 0 0\n", (int)ids.size(), (now_s() - ti0) * 1000.0);
+                std::fflush(stdout);
+                continue;
+            }
             size_t n10_tail = 0;
             for (size_t i = chosen_pc; i < ids.size(); ++i) n10_tail += (ids[i] == 10);
             if (n10_tail != total_new) {

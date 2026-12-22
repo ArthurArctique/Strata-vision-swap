@@ -139,12 +139,9 @@ __global__ void k_rope(T* __restrict__ t, int n, int wp, const float* __restrict
     e[1] = cv<T>(a * s + b * c);
 }
 
-// P[row] = softmax(scale * S[row]), one block (256) per row of length n
+// p = softmax(scale * s), one block (256) for a row of length n; p may be s (all reads of the other threads end at the last block_sum)
 template <typename T>
-__global__ void k_softmax(const float* __restrict__ S, int n, float scale, T* __restrict__ P) {
-    __shared__ float red[32];
-    const size_t r = blockIdx.x;
-    const float* s = S + r * n;
+__device__ __forceinline__ void softmax_row(const float* s, int n, float scale, T* p, float* red) {
     float mx = -__int_as_float(0x7f800000);   // -inf (MSVC's INFINITY is (float)1e300: nvcc #221 warning)
     for (int j = threadIdx.x; j < n; j += blockDim.x) mx = fmaxf(mx, s[j] * scale);
     mx = block_max(mx, red);
@@ -152,7 +149,20 @@ __global__ void k_softmax(const float* __restrict__ S, int n, float scale, T* __
     for (int j = threadIdx.x; j < n; j += blockDim.x) l += expf(s[j] * scale - mx);
     l = block_sum(l, red);
     const float il = 1.0f / l;
-    for (int j = threadIdx.x; j < n; j += blockDim.x) P[r * n + j] = cv<T>(expf(s[j] * scale - mx) * il);
+    for (int j = threadIdx.x; j < n; j += blockDim.x) p[j] = cv<T>(expf(s[j] * scale - mx) * il);
+}
+// P[row] = softmax(scale * S[row])
+template <typename T>
+__global__ void k_softmax(const float* __restrict__ S, int n, float scale, T* __restrict__ P) {
+    __shared__ float red[32];
+    const size_t r = blockIdx.x;
+    softmax_row<T>(S + r * n, n, scale, P + r * n, red);
+}
+// the same in place, fp32 only (a bf16 row would land on rows that other blocks still read)
+__global__ void k_softmax_inplace(float* S, int n, float scale) {
+    __shared__ float red[32];
+    const size_t r = blockIdx.x;
+    softmax_row<float>(S + r * n, n, scale, S + r * n, red);
 }
 
 template <typename T>
@@ -365,7 +375,7 @@ struct GpuVision {
 
     // ---- lent mode ----
     size_t lent_bytes(int h, int w) const {
-        return static_bytes + 2 * layer_bytes + wscr_bytes() + al(64 * sizeof(float)) + act_plan(h, w, fp32 ? 4 : 2).bytes;
+        return static_bytes + 2 * layer_bytes + wscr_bytes() + al(64 * sizeof(float)) + act_plan(h, w, fp32 ? 4 : 2, true).bytes;
     }
     bool bind(uint8_t* mem, size_t bytes, std::string& err) {
         VCK(cudaSetDevice(dev));
@@ -441,13 +451,14 @@ struct GpuVision {
         return fp32 ? encode_t<float>(chw, h, w, out, ms, err) : encode_t<bf16>(chw, h, w, out, ms, err);
     }
 
-    // offsets of the activation buffers for an h x w image (E: bytes per activation)
+    // offsets of the activation buffers for an h x w image (E: bytes per activation). lean (lent mode): the FFN buffers share the memory of
+    // the attention scores, never alive at the same time, and fp32 scores become probabilities in place.
     struct ActPlan {
         int hc = 1;  // attention heads per pass
         size_t img = 0, pt = 0, hid = 0, xn = 0, q = 0, k = 0, v = 0, ao = 0, a = 0, b = 0, s = 0, p = 0, unf = 0, mg = 0, ai = 0, yo = 0, ob = 0;
         size_t bytes = 0;
     };
-    static ActPlan act_plan(int h, int w, size_t E) {
+    static ActPlan act_plan(int h, int w, size_t E, bool lean) {
         const int n = (h / 14) * (w / 14), D = 2048, FF = 6144, nt = (h / 28) * (w / 28);
         ActPlan o;
         // attention score chunk: heads per pass so that S (fp32) + P stay under ~1 GiB
@@ -461,8 +472,15 @@ struct GpuVision {
         };
         const size_t nd = (size_t)n * D * E, nf = (size_t)n * FF * E;
         o.img = take((size_t)3 * h * w * 4), o.pt = take((size_t)n * 588 * E), o.hid = take(nd), o.xn = take(nd);
-        o.q = take(nd), o.k = take(nd), o.v = take(nd), o.ao = take(nd), o.a = take(nf), o.b = take(nf);
-        o.s = take(nn * o.hc * 4), o.p = take(nn * o.hc * E), o.unf = take((size_t)nt * 4 * D * E);
+        o.q = take(nd), o.k = take(nd), o.v = take(nd), o.ao = take(nd);
+        if (lean) {
+            o.s = take(std::max(nn * o.hc * 4, 2 * al(nf)));
+            o.a = o.s, o.b = o.s + al(nf);
+            o.p = E == 4 ? o.s : take(nn * o.hc * E);
+        } else {
+            o.a = take(nf), o.b = take(nf), o.s = take(nn * o.hc * 4), o.p = take(nn * o.hc * E);
+        }
+        o.unf = take((size_t)nt * 4 * D * E);
         o.mg = take((size_t)nt * D * E), o.ai = take((size_t)nt * 3072 * E), o.yo = take((size_t)nt * 3072 * E);
         o.ob = take((size_t)nt * 3072 * 2);
         return o;
@@ -476,7 +494,7 @@ struct GpuVision {
         const float eps = 1e-5f;
         const size_t E = sizeof(T);
         const size_t nn = (size_t)n * n;
-        const ActPlan o = act_plan(h, w, E);
+        const ActPlan o = act_plan(h, w, E, src != nullptr);
         const int hc = o.hc;
         if (o.bytes > act_bytes) {
             if (src) {
@@ -520,7 +538,8 @@ struct GpuVision {
                 VCB(cublasGemmStridedBatchedEx(cb, CUBLAS_OP_T, CUBLAS_OP_N, n, n, 128, &one, k + h0 * 128, dt, 2048, 128, q + h0 * 128,
                                                dt, 2048, 128, &zero, S, CUDA_R_32F, n, (long long)nn, hc, ctype(),
                                                CUBLAS_GEMM_DEFAULT));
-                k_softmax<T><<<(unsigned)(n * hc), 256, 0, st>>>(S, n, scale, P);
+                if ((void*)P == (void*)S) k_softmax_inplace<<<(unsigned)(n * hc), 256, 0, st>>>(S, n, scale);
+                else k_softmax<T><<<(unsigned)(n * hc), 256, 0, st>>>(S, n, scale, P);
                 VCB(cublasGemmStridedBatchedEx(cb, CUBLAS_OP_N, CUBLAS_OP_N, 128, n, n, &one, v + h0 * 128, dt, 2048, 128, P, dt, n,
                                                (long long)nn, &zero, ao + h0 * 128, dt, 2048, 128, hc, ctype(),
                                                CUBLAS_GEMM_DEFAULT));
@@ -668,6 +687,7 @@ bool NcxVision::encode_lent(void* mem, size_t mem_bytes, const float* chw, int h
     const bool ok = v.bind((uint8_t*)mem, mem_bytes, err) && v.encode(chw, h, w, out, last_ms, err);
     v.unbind();
     if (ok) grid_h = h / 28, grid_w = w / 28;
+    else (void)cudaGetLastError();  // the caller falls back to the CPU: leave no pending error behind
     return ok;
 }
 
