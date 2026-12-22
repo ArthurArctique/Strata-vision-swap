@@ -71,8 +71,15 @@ If the pool cannot lend enough memory, or if the GPU encoder fails, the CPU enco
 `ncx_vision_test --pack Vision.strata --image X.png --gpu --lent` runs an image through both GPU paths. It fails if one
 value of the output differs, or if one byte around the lent block has changed.
 
+With the option off, the answers are those of the unmodified engine. Use `--spec 0` to compare two builds: the length of the
+speculative drafts depends on measured time, so two runs of the same engine can otherwise differ by a few words.
+
 ## Limits
 
 - One GPU and an expert pool are required; with every expert in VRAM or with `--peer-device` nothing is lent.
 - A STOP is answered after the image being encoded, not in the middle of it.
+- The answer is not always word for word the one given with the CPU encoder: the two encoders round differently, as with
+  `--vision-mode gpu`.
+- Small text is not read better. A 1920x1080 screenshot is reduced to 1540x868 in every mode, and one letter of a file name was
+  misread with the CPU encoder as well as with the swap. Both read a crop of the same screen correctly.
 - Tested on one PC only (Windows, one RTX 50 card). Other NVIDIA generations and AMD cards have not been tried.
