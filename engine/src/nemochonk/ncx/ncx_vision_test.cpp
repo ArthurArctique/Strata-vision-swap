@@ -3,8 +3,12 @@
 //                   [--fp32 (default: fp32 activations + GEMMs) | --tf32 (fp32 activations, TF32 GEMMs on GPU) | --bf16 (reference numerics)]
 //                   [--dump out.bin (bf16 [n_tokens, 3072])] [--dump-input in.f32 (float [3, H, W])]
 //   or --input-f32 in.f32 --size HxW to feed an already normalised image.
+//   --lent (with --gpu): also run the vision swap path (weights streamed through a block lent by the caller): its output must be
+//   bit identical, and the bytes around the lent block must stay untouched.
 #include "ncx_vision.hpp"
 #include "ncx_vision_cpu.hpp"
+
+#include <cuda_runtime.h>
 
 #include <algorithm>
 #include <chrono>
@@ -87,13 +91,57 @@ static int attention_test() {
     return 0;
 }
 
+static int lent_test(NcxVision& vis, const std::string& pack, const std::vector<float>& chw, int h, int w, const std::vector<uint16_t>& ref, int reps) {
+    std::string err;
+    double t0 = now_ms();
+    if (!vis.open_lent(pack, err)) {
+        std::fprintf(stderr, "open_lent failed: %s\n", err.c_str());
+        return 1;
+    }
+    const double open_ms = now_ms() - t0;
+    const size_t need = vis.lent_bytes(h, w), guard = (size_t)1 << 20;
+    uint8_t* mem = nullptr;
+    if (cudaMalloc((void**)&mem, need + 2 * guard) != cudaSuccess) {
+        std::fprintf(stderr, "cannot allocate the %zu-byte test block\n", need + 2 * guard);
+        return 1;
+    }
+    int rc = 0;
+    std::vector<uint16_t> out;
+    int gh = 0, gw = 0;
+    for (int r = 0; r < reps && rc == 0; ++r) {
+        cudaMemset(mem, 0xA5, need + 2 * guard);
+        t0 = now_ms();
+        if (!vis.encode_lent(mem + guard, need, chw.data(), h, w, out, gh, gw, err)) {
+            std::fprintf(stderr, "encode_lent failed: %s\n", err.c_str());
+            rc = 1;
+            break;
+        }
+        const double ms = now_ms() - t0;
+        size_t diff = out.size() == ref.size() ? 0 : ref.size() + 1, touched = 0;
+        for (size_t i = 0; i < out.size() && i < ref.size(); ++i) diff += out[i] != ref[i];
+        std::vector<uint8_t> g(2 * guard);
+        cudaMemcpy(g.data(), mem, guard, cudaMemcpyDeviceToHost);
+        cudaMemcpy(g.data() + guard, mem + guard + need, guard, cudaMemcpyDeviceToHost);
+        for (uint8_t b : g) touched += b != 0xA5;
+        std::printf("[lent-test] block %.3f GiB (ready in %.0f ms), encode %.1f ms: %zu of %zu values differ, %zu guard bytes touched\n",
+                    need / 1073741824.0, open_ms, ms, diff, ref.size(), touched);
+        if (diff || touched) rc = 4;
+    }
+    if (rc == 0 && vis.encode_lent(mem + guard, need - 256, chw.data(), h, w, out, gh, gw, err)) {
+        std::fprintf(stderr, "[lent-test] a block that is too small was not refused\n");
+        rc = 4;
+    }
+    cudaFree(mem);
+    return rc;
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "--threads-test") return threads_test();
     if (argc > 1 && std::string(argv[1]) == "--cap-test") return cap_test();
     if (argc > 1 && std::string(argv[1]) == "--attention-test") return attention_test();
     std::string pack, image, inf32, dump, dump_in, mode = "auto";
     int th = 0, tw = 0, threads = 0, reps = 3, dev = 0;
-    bool fp32 = true, tf32 = false;
+    bool fp32 = true, tf32 = false, lent = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto nx = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -111,6 +159,7 @@ int main(int argc, char** argv) {
         else if (a == "--fp32") fp32 = true, tf32 = false;
         else if (a == "--bf16") fp32 = tf32 = false;
         else if (a == "--tf32") fp32 = tf32 = true;
+        else if (a == "--lent") lent = true;
         else if (a == "--threads") threads = std::atoi(nx().c_str());
         else if (a == "--reps") reps = std::max(1, std::atoi(nx().c_str()));
         else if (a == "--device") dev = std::atoi(nx().c_str());
@@ -121,7 +170,7 @@ int main(int argc, char** argv) {
     }
     if (pack.empty() || (image.empty() && inf32.empty())) {
         std::fprintf(stderr, "usage: ncx_vision_test --pack Vision.strata --image X.png [--size HxW] [--cpu|--gpu|--auto] "
-                             "[--threads N] [--reps N] [--fp32|--tf32|--bf16] [--dump out.bin] [--dump-input in.f32]\n");
+                             "[--threads N] [--reps N] [--fp32|--tf32|--bf16] [--dump out.bin] [--dump-input in.f32] [--lent]\n");
         return 2;
     }
     std::vector<float> chw;
@@ -231,6 +280,14 @@ int main(int argc, char** argv) {
         }
         std::fclose(f);
         std::printf("wrote %s\n", dump.c_str());
+    }
+    if (lent) {
+        if (!gpu) {
+            std::fprintf(stderr, "--lent compares with the GPU path: add --gpu\n");
+            return 2;
+        }
+        const int rc = lent_test(vis, pack, chw, h, w, out, reps);
+        if (rc) return rc;
     }
     return bad ? 3 : 0;
 }

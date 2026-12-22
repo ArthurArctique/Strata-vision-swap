@@ -687,6 +687,11 @@ struct Engine {
     bool ensure_kv_for(int tokens);
     void shrink_hot_pool_for_kv(size_t want_free);
     void restore_hot_pool_after_kv();
+    // vision swap: between two requests, lend the memory of the coldest hot slots (the tail of the pool) to the vision encoder
+    std::vector<PPEvict> lent_ev;
+    int lent_from = -1;  // first lent hot slot, -1: nothing is lent
+    uint8_t* lend_hot_tail(size_t bytes);
+    void take_back_hot_tail();
     int cpu_threads = -1, cpu_admit = 3;
     double link_gbs = 0;  // measured pinned H2D bandwidth at load (CPU-expert policy, nc-vast)
     double cpu_calib_ratio = std::getenv("NCX_CPU_CALIB_RATIO") ? std::atof(std::getenv("NCX_CPU_CALIB_RATIO")) : 1.0;
@@ -2660,6 +2665,58 @@ void Engine::restore_hot_pool_after_kv() {
                      tier.nhot_active, nh, mapped / 1073741824.0);
         tier.nhot_active = nh;
     }
+}
+
+// Returns a 256-byte aligned block of at least `bytes` inside the pool, or null (nothing changed) when the hot region is too small.
+// Nothing is unmapped or allocated, so the VRAM footprint does not move. Calling it again asks for a bigger block (the content of
+// the first one is lost). No forward() may run until take_back_hot_tail().
+uint8_t* Engine::lend_hot_tail(size_t bytes) {
+    if (tier.full || peer || !tier.d_pool || tier.nhot_active <= 0 || bytes == 0) return nullptr;
+    if (pp_on) pp_end();
+    const int n = tier.nhot_active, from = lent_from >= 0 ? lent_from : n;
+    const size_t hot_end = tier.slot_off[(size_t)n - 1] + tier.slot_cap[(size_t)n - 1];
+    auto start_of = [&](int s) { return (tier.slot_off[(size_t)s] + 255) & ~(size_t)255; };
+    int k = std::min(from, n - 1);
+    while (k > 0 && hot_end < start_of(k) + bytes) --k;
+    if (hot_end < start_of(k) + bytes) return nullptr;
+    if (lent_from < 0) {
+        CK(cudaDeviceSynchronize());  // no expert copy and no kernel may still use these slots
+        std::fill(promo_pending.begin(), promo_pending.end(), 0);
+    }
+    for (int s = k; s < from; ++s) {
+        const int g = tier.slot_g[(size_t)s];
+        if (g < 0) continue;
+        lent_ev.push_back({s, g, tier.last[(size_t)s]});
+        tier.res[(size_t)g] = -1;
+        tier.slot_g[(size_t)s] = -1;
+    }
+    lent_from = k;
+    return tier.d_pool + start_of(k);
+}
+
+// the same experts go back into the same slots
+void Engine::take_back_hot_tail() {
+    if (lent_from < 0) return;
+    const double t0 = now_s();
+    std::vector<int> gs, slots;
+    gs.reserve(lent_ev.size());
+    slots.reserve(lent_ev.size());
+    for (const PPEvict& v : lent_ev) {
+        gs.push_back(v.g);
+        slots.push_back(v.slot);
+        tier.res[(size_t)v.g] = v.slot;
+        tier.slot_g[(size_t)v.slot] = v.g;
+        tier.last[(size_t)v.slot] = v.last;
+    }
+    const size_t fb = tier.fetch_bytes;
+    fetch_experts_batch(gs.data(), slots.data(), (int)gs.size(), stc);
+    const size_t back = tier.fetch_bytes - fb;
+    tier.fetch_bytes = fb;
+    CK(cudaDeviceSynchronize());
+    std::fill(tab_dirty.begin(), tab_dirty.end(), 1);
+    std::fprintf(stderr, "[vision-swap] %zu experts back in their slots (%.2f GiB) in %.0f ms\n", gs.size(), back / 1073741824.0, 1e3 * (now_s() - t0));
+    lent_ev.clear();
+    lent_from = -1;
 }
 
 bool Engine::ensure_kv_for(int tokens) {
@@ -4736,6 +4793,16 @@ int main(int argc, char** argv) {
             }
             if (cmd == "serve")
                 std::fprintf(stderr, "[ncx] vision encoder on %s: VRAM %.2f GiB, RAM %.2f GiB (%.1fs)\n", vision_enc.on_gpu() ? "GPU" : "CPU", vision_enc.vram_bytes() / 1073741824.0, vision_enc.ram_bytes() / 1073741824.0, vision_load_s);
+            // Vision swap (NCX_VISION_SWAP=1): the CPU encoder stays as the fallback; images run on the GPU in memory lent by the expert pool.
+            // Prepared here, before e.load(), so that the pool is sized with the stream and the cuBLAS handle already in place.
+            if (cmd == "serve" && !vision_enc.on_gpu() && ncx_vision_swap_on()) {
+                const double ts = now_s();
+                if (vision_enc.open_lent(vision_pack, verr))
+                    std::fprintf(stderr, "[vision-swap] on: a 1540x868 image borrows %.2f GiB of expert slots, a 1540x1540 one %.2f GiB (ready in %.2fs)\n",
+                                 vision_enc.lent_bytes(868, 1540) / 1073741824.0, vision_enc.lent_bytes(1540, 1540) / 1073741824.0, now_s() - ts);
+                else
+                    std::fprintf(stderr, "[vision-swap] not available (%s): images stay on the CPU\n", verr.c_str());
+            }
         } else if (!vision_pack.empty() && vision_gpu) {
             e.vision_gib_plan = 1.9;
         }
