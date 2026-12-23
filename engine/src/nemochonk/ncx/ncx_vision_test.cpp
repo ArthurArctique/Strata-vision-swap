@@ -110,6 +110,7 @@ static int lent_test(NcxVision& vis, const std::string& pack, const std::vector<
     int gh = 0, gw = 0;
     for (int r = 0; r < reps && rc == 0; ++r) {
         cudaMemset(mem, 0xA5, need + 2 * guard);
+        cudaDeviceSynchronize();  // the fill runs on the default stream, which the encoder's own streams do not wait for
         t0 = now_ms();
         if (!vis.encode_lent(mem + guard, need, chw.data(), h, w, out, gh, gw, err)) {
             std::fprintf(stderr, "encode_lent failed: %s\n", err.c_str());
