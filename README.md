@@ -1,32 +1,43 @@
 # Strata-vision-swap
 
 **A fork of [Strata](https://github.com/Niko1221/Strata) where the graphics card reads the images, even when the model
-already fills it.** On a 12 GB card, a large screenshot takes 4 s instead of 40 s. Only the engine for Mistral 5 NemoChonk
-is changed. Everything else is Strata, as its authors wrote it.
+already fills it.** On a 12 GB card, a large screenshot takes about 4 s instead of 46 s. Only the engine for Mistral 5
+NemoChonk is changed. Everything else is Strata, as its authors wrote it.
 
-| 1600x900 screenshot, RTX 5070 12 GB, engine 0.1.88 | Strata | This fork |
+| 1600x900 screenshot, RTX 5070 12 GB, engine 0.1.91 | Strata | This fork |
 | --- | ---: | ---: |
-| Reading the image | 33.7 s | 3.0 s |
-| Reading the prompt | 6.4 s | 1.0 s |
-| **Wait before the first word** | **40.1 s** | **4.1 s** |
-| Writing the answer | 46-49 tok/s | 46-48 tok/s |
+| Reading the image | 38.8 s | 3.3 s |
+| Reading the prompt | 7.3 s | 1.1 s |
+| **Wait before the first word** | **46.1 s** | **4.4 s** |
+| Writing the answer | 50 tok/s | 50 tok/s |
+
+One run each, on 23 December 2026, with the same answer. This fork now carries engine 0.1.93: the wait is 46.8 s with the
+option off, 4.2 s with the option on, and 5 to 8 s with it on while other programs use the PC.
 
 **The problem.** On a card with less than 24 GB, the model takes all the room. Strata then reads the images with the
 processor, which is about ten times slower.
 
-**The idea.** The engine never reads an image and writes text at the same moment. So it lends the memory of the experts it
-uses least to the image reader, just for that moment. The weights of the image reader pass through this memory layer by
-layer. Then the same experts go back to the same place, in 50 to 80 ms.
+**The idea.** The engine never reads an image and writes text at the same moment. So it lends some of the model's room to the
+image reader, just for that moment:
+
+1. An image arrives. The engine picks the experts it uses least and lends their place on the card, about 1 GB
+   for this screenshot.
+2. The image reader works there. Its weights are larger than this place, so they pass through it layer by layer.
+3. The same experts go back to the same place, in about 50 ms. The engine then reads the question and answers as usual.
+
+If the card cannot lend enough room, the processor reads the image as before.
 
 **How to use it.** [Build the engine](docs/NEMOCHONK.md#build), start it with `NCX_VISION_SWAP=1` and keep
 `--vision-mode cpu`. The option is off by default. This fork has no ready-made download, and it was tested on one PC only
 (Windows 11, RTX 5070 12 GB).
 
-**Read more.** [How it works, all the measurements and the limits](docs/NEMOCHONK_VISION_SWAP.md) ·
-[The code changes](https://github.com/ArthurArctique/Strata-vision-swap/compare/5e99cab09...3f0d439da)
+**What is in it.** Strata `main` of 23 December 2026 (version 0.2.41, engine 0.1.93) and this one change.
+[See the difference with Strata](https://github.com/Niko1221/Strata/compare/main...ArthurArctique:Strata-vision-swap:main) ·
+[How it works in detail, all the measurements and the limits](docs/NEMOCHONK_VISION_SWAP.md)
 
-*En français : avec Mistral 5 Nano, la carte graphique lit les images même si le modèle la remplit déjà. Sur une carte de
-12 Go, une grande capture d'écran demande 4 s au lieu de 40 s, et le texte s'écrit toujours aussi vite.*
+*En français : avec Mistral 5 Nano, la carte graphique lit les images même si le modèle la remplit déjà. Le moteur lui prête
+un instant la place des experts les moins utilisés, puis les remet exactement où ils étaient. Sur une carte de 12 Go, une
+grande capture d'écran demande environ 4 s au lieu de 46 s, et le texte s'écrit toujours aussi vite.*
 
 ---
 

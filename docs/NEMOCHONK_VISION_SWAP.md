@@ -34,7 +34,8 @@ The engine log says `[vision-swap] on: ...` at the start, then two lines per ima
 ## Results
 
 RTX 5070 12 GB, i7-14700KF, 64 GB of RAM, Windows 11, Compact pack, `--ctx 180000 --tmax 128 --cpu-experts 0`,
-`NCX_RESERVE_GIB=1.5` (2.75 for the resident GPU encoder, which does not start with less). Greedy decoding, one run each.
+`NCX_RESERVE_GIB=1.5` (2.75 for the resident GPU encoder, which does not start with less). Greedy decoding, one run each,
+engine 0.1.88.
 
 | Request | | Encoder on the CPU | Encoder resident on the GPU | Vision swap |
 | --- | --- | ---: | ---: | ---: |
@@ -45,6 +46,21 @@ RTX 5070 12 GB, i7-14700KF, 64 GB of RAM, Windows 11, Compact pack, `--ctx 18000
 | | prompt | 2.5 s | 2.7 s | 0.9 s |
 | | first token after | **8.4 s** | **3.2 s** | **1.5 s** |
 | Text decoding right after an image | | 46-49 tok/s | 32 tok/s | 46-48 tok/s |
+
+### Newer engines
+
+The same 1600x900 screenshot on 23 December 2026, same PC and settings. One run per line, unless the line says otherwise.
+
+| Engine | Swap | Image | Prompt | First token after | Writing |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 0.1.91, official build | not available | 38.8 s | 7.3 s | **46.1 s** | 50 tok/s |
+| 0.1.91, this fork | on | 3.3 s | 1.1 s | **4.4 s** | 50 tok/s |
+| 0.1.93, this fork | off | 38.3 s | 8.4 s | **46.8 s** | 52 tok/s |
+| 0.1.93, this fork, quiet PC | on | 3.1 s | 1.1 s | **4.2 s** | 49 tok/s |
+| 0.1.93, this fork, PC in use (4 runs) | on | 3.8 to 5.2 s | 1.2 to 1.6 s | **5.1 to 6.8 s** | 38 to 42 tok/s |
+
+"PC in use" means that a browser, music and a file sync were running. The option off was not measured in that state. One more
+request in that state, through the Strata server this time, had its first word after 8.5 s. All the answers were right.
 
 ## How it works
 
