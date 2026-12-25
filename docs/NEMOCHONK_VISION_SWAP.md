@@ -7,7 +7,8 @@ Depuis le 25 décembre 2026, ce fork contient aussi le moteur de Makdok, qui acc
 comment les deux marchent ensemble.
 
 This page describes an experimental option of the `strata-nemochonk` engine in this fork. It is off by default. Since 25
-December 2026 the engine also contains [Makdok's c2-lite work](../c2-lite/HOW-IT-WORKS.md), which makes texts faster. How
+December 2026 the engine also contains the work of Makdok, which makes texts faster: its source is
+[Makdok/strata-c2-lite](https://github.com/Makdok/strata-c2-lite), and [this page](../c2-lite/HOW-IT-WORKS.md) explains it. How
 the two work together is explained [below](#together-with-the-c2-lite-engine).
 
 ## Why

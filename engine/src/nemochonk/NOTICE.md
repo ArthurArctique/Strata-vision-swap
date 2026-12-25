@@ -1,5 +1,11 @@
 # NemoChonk engine: third-party notices
 
+## Makdok/strata-c2-lite (MIT)
+
+In this fork, the Contour C2-Lite work (`ncx/ncx_c2_*`, `ncx/ncx_cpu_expert_c2.*` and the changes that go with it in the other files of
+`ncx/`) comes from https://github.com/Makdok/strata-c2-lite, commit d5c324c1bb of 24 December 2026, by Makdok. It was merged with its
+history on 25 December 2026.
+
 ## alesha-pro (MIT)
 
 The sm_86 work of the fork branch `mistral5-nano-sm86` (https://github.com/alesha-pro/Strata/tree/mistral5-nano-sm86, commit

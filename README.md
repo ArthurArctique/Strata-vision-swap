@@ -4,8 +4,9 @@
 too small to hold it.** Two things are changed, for this model only. Everything else is Strata, as its authors wrote it.
 
 1. **The card reads the images**, even when the model already fills it. This part was made here.
-2. **Texts are read and written faster**, above all with a lighter model file, Contour C2-Lite. This part is
-   [Makdok's engine](https://github.com/Makdok/strata-c2-lite), merged here so that both work together.
+2. **Texts are read and written faster**, above all with a lighter model file, Contour C2-Lite. This part is the work of
+   [Makdok](https://github.com/Makdok). Its source is **[Makdok/strata-c2-lite](https://github.com/Makdok/strata-c2-lite)**. It
+   is merged here so that both work together.
 
 | RTX 5070 12 GB, i7-14700KF, 64 GB of RAM | Before, Compact file (38 GB) | This fork, same file | This fork, C2-Lite file (29 GB) |
 | --- | ---: | ---: | ---: |
@@ -68,11 +69,25 @@ not work with the c2-lite changes. For AMD, Intel or a Mac, use [Strata](https:/
 [The images in detail, all the measurements and the limits](docs/NEMOCHONK_VISION_SWAP.md) ·
 [Makdok's engine in detail](c2-lite/HOW-IT-WORKS.md)
 
+### Sources and thanks
+
+- **The faster engine: [Makdok/strata-c2-lite](https://github.com/Makdok/strata-c2-lite)**, by Makdok, MIT licence.
+  This fork contains its version 0.1 of 24 December 2026,
+  [commit `d5c324c1b`](https://github.com/Makdok/strata-c2-lite/commit/d5c324c1bb88672ac4b19dce4bf2475c592f387e).
+  The code, its explanations and its tests are Makdok's, and the original commits are kept.
+- Makdok thanks gingertonik and LeandrosCatania ([#10480](https://github.com/Niko1221/Strata/issues/10480)) and brandostrong
+  ([#10579](https://github.com/Niko1221/Strata/pull/10579)), who first showed that Strata's server can read long prompts in wide
+  passes, and [llama.cpp](https://github.com/ggml-org/llama.cpp), the reference for the checks.
+- **The lighter model file**: [nivhypyr](https://huggingface.co/nivhypyr/Contour-C2-Lite-NemoChonk-Nano-95B-A7B-GGUF), from the
+  model of [Mistral AI](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview).
+- **All the rest**: [Niko1221/Strata](https://github.com/Niko1221/Strata) and its contributors, MIT licence.
+
 *En français : ce fork accélère Mistral 5 Nano sur une carte NVIDIA trop petite pour lui. La carte lit les images même si
 le modèle la remplit déjà : le moteur lui prête un instant la place des experts les moins utilisés, puis les remet
-exactement où ils étaient. Il contient aussi le moteur de Makdok, qui lit et écrit les textes plus vite, surtout avec un
-fichier de modèle plus léger. Sur une carte de 12 Go, une grande capture d'écran demande environ 4 s au lieu de 47 s, et
-le texte s'écrit à 94 jetons par seconde au lieu de 49. En échange, le fichier léger est un peu moins précis.*
+exactement où ils étaient. Il contient aussi le moteur de [Makdok](https://github.com/Makdok/strata-c2-lite), qui lit et
+écrit les textes plus vite, surtout avec un fichier de modèle plus léger. Sur une carte de 12 Go, une grande capture
+d'écran demande environ 4 s au lieu de 47 s, et le texte s'écrit à 94 jetons par seconde au lieu de 49. En échange, le
+fichier léger est un peu moins précis.*
 
 ---
 
