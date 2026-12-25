@@ -2,6 +2,8 @@
 
 How to install, start, stop and measure it. How the engine works and how it was checked: [HOW-IT-WORKS.md](HOW-IT-WORKS.md).
 
+> **In this fork.** This folder is Makdok's work, version 0.1 of 24 December 2026, kept as it was except for this note and the link to the zip. The engine built from this repository can also read images with the card: [the settings](../docs/NEMOCHONK_VISION_SWAP.md#settings). Makdok's zip does not contain that part, and this fork has no zip of its own.
+
 ## You need
 
 - **An NVIDIA RTX 50 card with 8 GB or more.** Only an RTX 5060 8 GB was tried.
@@ -13,7 +15,7 @@ How to install, start, stop and measure it. How the engine works and how it was 
 ## Install
 
 1. Download [`Contour-C2-Lite-95B-A7B-MTP.gguf`](https://huggingface.co/nivhypyr/Contour-C2-Lite-NemoChonk-Nano-95B-A7B-GGUF). The weights are not in this repository and have their own licence, on that page.
-2. Download the zip from the [releases](../../../releases) and unpack it where you like. Or clone this repository and [build the engine](#build-the-engine).
+2. Download the zip from [Makdok's releases](https://github.com/Makdok/strata-c2-lite/releases) and unpack it where you like. Or clone this repository and [build the engine](#build-the-engine).
 3. Open PowerShell in that folder:
 
 ```powershell

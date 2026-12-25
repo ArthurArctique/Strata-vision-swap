@@ -1,24 +1,31 @@
 # Strata-vision-swap
 
-**A fork of [Strata](https://github.com/Niko1221/Strata) where the graphics card reads the images, even when the model
-already fills it.** On a 12 GB card, a large screenshot takes about 4 s instead of 46 s. Only the engine for Mistral 5
-NemoChonk is changed. Everything else is Strata, as its authors wrote it.
+**A fork of [Strata](https://github.com/Niko1221/Strata) that makes Mistral 5 Nano (NemoChonk) faster on an NVIDIA card
+too small to hold it.** Two things are changed, for this model only. Everything else is Strata, as its authors wrote it.
 
-| 1600x900 screenshot, RTX 5070 12 GB, engine 0.1.91 | Strata | This fork |
-| --- | ---: | ---: |
-| Reading the image | 38.8 s | 3.3 s |
-| Reading the prompt | 7.3 s | 1.1 s |
-| **Wait before the first word** | **46.1 s** | **4.4 s** |
-| Writing the answer | 50 tok/s | 50 tok/s |
+1. **The card reads the images**, even when the model already fills it. This part was made here.
+2. **Texts are read and written faster**, above all with a lighter model file, Contour C2-Lite. This part is
+   [Makdok's engine](https://github.com/Makdok/strata-c2-lite), merged here so that both work together.
 
-One run each, on 23 December 2026, with the same answer. This fork now carries engine 0.1.93: the wait is 46.8 s with the
-option off, 4.2 s with the option on, and 5 to 8 s with it on while other programs use the PC.
+| RTX 5070 12 GB, i7-14700KF, 64 GB of RAM | Before, Compact file (38 GB) | This fork, same file | This fork, C2-Lite file (29 GB) |
+| --- | ---: | ---: | ---: |
+| First word after a 1600x900 screenshot | 46.8 s | 4.2 s | **3.7 s** |
+| First word after a text of 18,293 tokens | 8.2 s | 5.6 s | **3.6 s** |
+| Writing the answer to a short question | 49 tok/s | 54 tok/s | **94 tok/s** |
 
-**The problem.** On a card with less than 24 GB, the model takes all the room. Strata then reads the images with the
-processor, which is about ten times slower.
+One run each, on Windows 11, 23 to 25 December 2026. "Before" is engine 0.1.93, without the image option for the
+screenshot. All of this is slower when other programs use the card.
 
-**The idea.** The engine never reads an image and writes text at the same moment. So it lends some of the model's room to the
-image reader, just for that moment:
+**The lighter file.** It is a little less accurate than Compact. On 20,000 tokens of French biology texts, its first guess for
+the next token is right 61.8 % of the time, against 62.7 %. On a private test of 917 points (biology, physics, programs,
+images), it got 819 and Compact 860. The file alone gives about a quarter of the gain in writing: with the new code switched
+off, it writes at 61 tok/s.
+
+### How it works
+
+**Images.** On a card with less than 24 GB, the model takes all the room. Strata then reads the images with the processor,
+which is about ten times slower. But the engine never reads an image and writes text at the same moment. So it lends some
+of the model's room to the image reader, just for that moment:
 
 1. An image arrives. The engine picks the experts it uses least and lends their place on the card, about 1 GB
    for this screenshot.
@@ -27,17 +34,45 @@ image reader, just for that moment:
 
 If the card cannot lend enough room, the processor reads the image as before.
 
-**How to use it.** [Build the engine](docs/NEMOCHONK.md#build), start it with `NCX_VISION_SWAP=1` and keep
-`--vision-mode cpu`. The option is off by default. This fork has no ready-made download, and it was tested on one PC only
-(Windows 11, RTX 5070 12 GB).
+**Texts.** The card holds only a part of the model's 14,336 experts. The others wait in the RAM.
 
-**What is in it.** Strata `main` of 23 December 2026 (version 0.2.41, engine 0.1.93) and this one change.
+- *Reading.* Up to 32,768 tokens go through the model together, one layer at a time. An expert that is not on the card is
+  sent there once for all of them, and not again for each small chunk.
+- *Writing.* The processor computes the missing experts in the RAM, where they already are, while the card computes its
+  own. The work of the card for one token is recorded once, then replayed.
+- *Drafts.* A small part of the model proposes the next few tokens and the whole model checks them in one go. A wrong one
+  is thrown away.
+- *Choice.* The experts that the conversation uses most are the ones that stay on the card.
+
+**Both together.** A question that comes with an image is read in these large passes too. Before it lends any room, the
+engine finishes the expert exchanges of the last answer, so that none of them lands in the place it has just lent. On
+three reference texts, this engine and Makdok's give the same output, byte for byte, with both files.
+
+### How to use it
+
+There is no ready-made download here, and the model files are not in this repository.
+
+1. [Build the engine](docs/NEMOCHONK.md#build).
+2. Download [the C2-Lite file](https://huggingface.co/nivhypyr/Contour-C2-Lite-NemoChonk-Nano-95B-A7B-GGUF), which has its
+   own licence. For the images, also take `NemoChonk-Nano-95B-A7B-Vision.strata` from
+   [Strata's pack](https://huggingface.co/strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata).
+3. Start it with `NCX_VISION_SWAP=1` and `--vision-mode cpu`: the image option is off by default.
+   [All the settings used here](docs/NEMOCHONK_VISION_SWAP.md#settings).
+
+**Limits.** This was tested on one PC only. It is for NVIDIA cards: Makdok reports that the AMD build of this engine does
+not work with the c2-lite changes. For AMD, Intel or a Mac, use [Strata](https://github.com/Niko1221/Strata).
+
+**What is in it.** Strata `main` of 23 December 2026 (version 0.2.41, engine 0.1.93), Makdok's `c2-lite` branch of
+24 December (version 0.1, with its original commits) and the image option.
 [See the difference with Strata](https://github.com/Niko1221/Strata/compare/main...ArthurArctique:Strata-vision-swap:main) ·
-[How it works in detail, all the measurements and the limits](docs/NEMOCHONK_VISION_SWAP.md)
+[The images in detail, all the measurements and the limits](docs/NEMOCHONK_VISION_SWAP.md) ·
+[Makdok's engine in detail](c2-lite/HOW-IT-WORKS.md)
 
-*En français : avec Mistral 5 Nano, la carte graphique lit les images même si le modèle la remplit déjà. Le moteur lui prête
-un instant la place des experts les moins utilisés, puis les remet exactement où ils étaient. Sur une carte de 12 Go, une
-grande capture d'écran demande environ 4 s au lieu de 46 s, et le texte s'écrit toujours aussi vite.*
+*En français : ce fork accélère Mistral 5 Nano sur une carte NVIDIA trop petite pour lui. La carte lit les images même si
+le modèle la remplit déjà : le moteur lui prête un instant la place des experts les moins utilisés, puis les remet
+exactement où ils étaient. Il contient aussi le moteur de Makdok, qui lit et écrit les textes plus vite, surtout avec un
+fichier de modèle plus léger. Sur une carte de 12 Go, une grande capture d'écran demande environ 4 s au lieu de 47 s, et
+le texte s'écrit à 94 jetons par seconde au lieu de 49. En échange, le fichier léger est un peu moins précis.*
 
 ---
 

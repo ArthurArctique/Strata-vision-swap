@@ -1449,19 +1449,19 @@ class StrataEngine:
         for line in reversed(wide.splitlines()):
             if "issue #29" in line:
                 return ("The engine stopped itself because it had stopped making progress - a hang it caught. Its log "
-                        "line: " + line.strip() + " - please report it on the Issues page of strata-c2-lite (not to Strata).")
+                        "line: " + line.strip() + " - please report it to the Strata-vision-swap fork on GitHub (not to Strata).")
         if (self.last_err or "").startswith("fatal GPU error"):    # #4350: the engine ended itself; the next request starts it again
             return ("The graphics card reported a fatal error (" + self.last_err[len("fatal GPU error:"):].strip()[:160] + "), so the engine "
                     "ended. The next request starts it again. If this repeats, please report it "
-                    "on the Issues page of strata-c2-lite (not to Strata), with the log.")
+                    "to the Strata-vision-swap fork on GitHub (not to Strata), with the log.")
         rc = self.exit_code()
         if rc is not None and rc >= 0 and not engine_crashed(rc) and self.last_err:  # its own last words on stdout: they say why
             return (f"The engine exited (code {rc}) after it reported: {self.last_err} - please report it "
-                    "on the Issues page of strata-c2-lite (not to Strata), with the log.")
+                    "to the Strata-vision-swap fork on GitHub (not to Strata), with the log.")
         last = next((x.strip() for x in reversed(tail.splitlines()) if x.strip().startswith(("strata", "ERR"))), "")
         if rc is not None and rc >= 0 and not engine_crashed(rc) and last:          # it ended by itself: its own last words say why (#215)
             return (f"The engine exited (code {rc}). Its last log line: {last} - if that does not explain it, please "
-                    "report it on the Issues page of strata-c2-lite (not to Strata), with the log.")
+                    "report it to the Strata-vision-swap fork on GitHub (not to Strata), with the log.")
         card = next((x.strip() for x in reversed(tail.splitlines())
                      if re.search(r"out of memory", x, re.I) and re.search(r"cuda|hip|vram|gpu|graphics", x, re.I)), "")
         if card and rc != -9:                             # #5078: the engine aborted on a card that was full: not a RAM story, and no dmesg to read
@@ -1481,17 +1481,17 @@ class StrataEngine:
         windows = sys.platform == "win32"
         if rc != -9 and not ram_in_log and engine_crashed(rc):
             return ("The engine crashed (" + engine_exit_words(rc) + "). That is a fault in the engine itself, not a lack of memory: closing other "
-                    "programs or choosing a smaller model will not help. Please report it on the Issues page of strata-c2-lite (not to Strata), with the engine log"
+                    "programs or choosing a smaller model will not help. Please report it to the Strata-vision-swap fork on GitHub (not to Strata), with the engine log"
                     + (" and the Application error entry of Windows Event Viewer (Windows Logs, Application: the faulting module and offset)."
                        if windows else "."))
         if not windows and rc == -int(signal.SIGABRT) and not ram_in_log:  # an abort without memory evidence does not explain the cause
             return ("The engine aborted (" + engine_exit_words(rc) + "). Check the engine log "
                     "for the cause. If it repeats, please report it "
-                    "on the Issues page of strata-c2-lite (not to Strata), with the engine log.")
+                    "to the Strata-vision-swap fork on GitHub (not to Strata), with the engine log.")
         if windows and not ram_in_log:
             return ("The engine ended and Windows gave no exit status, so the cause is not known. It is not known to be a memory problem: "
                     "Windows slows down when it runs short of memory, it does not end programs. If it repeats, please report it "
-                    "on the Issues page of strata-c2-lite (not to Strata), with the engine log and the Application error entry of Windows Event Viewer "
+                    "to the Strata-vision-swap fork on GitHub (not to Strata), with the engine log and the Application error entry of Windows Event Viewer "
                     "(Windows Logs, Application: the faulting module and offset).")
         return ("The usual cause is running out of RAM: Linux then ends the biggest program (check: sudo dmesg | "
                 "grep -i -E 'killed process|out of memory'); Windows slows down instead. Close other programs or use a "
@@ -3726,7 +3726,7 @@ class StrataEngine:
         sends), so the next request starts it again: killed now, its GPU and RAM go back with the process."""
         self.silent_note = ("The engine and the server lost step (issue #481; a very slow PC can raise "
                             "\"engine_silence_s\" in the config, 0 = wait forever). If it happens again, please report it "
-                            "on the Issues page of strata-c2-lite (not to Strata), with the end of the engine log.")
+                            "to the Strata-vision-swap fork on GitHub (not to Strata), with the end of the engine log.")
         self.ended = True                               # not alive from now: the next request restarts it
         proc = self.proc
         try:
