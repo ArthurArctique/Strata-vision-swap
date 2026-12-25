@@ -2,7 +2,7 @@
 
 How to install, start, stop and measure it. How the engine works and how it was checked: [HOW-IT-WORKS.md](HOW-IT-WORKS.md).
 
-> **In this fork.** This folder is Makdok's work, version 0.1 of 24 December 2026, kept as it was except for this note and the link to the zip. The engine built from this repository can also read images with the card: [the settings](../docs/NEMOCHONK_VISION_SWAP.md#settings). Makdok's zip does not contain that part, and this fork has no zip of its own.
+> **In this fork.** This folder is Makdok's work, version 0.2 of 25 December 2026, kept as it was except for this note and the link to the zip. The engine built from this repository can also read images with the card: [the settings](../docs/NEMOCHONK_VISION_SWAP.md#settings). Makdok's zip does not contain that part, and this fork has no zip of its own.
 
 ## You need
 

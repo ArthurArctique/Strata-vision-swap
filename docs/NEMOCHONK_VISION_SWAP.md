@@ -9,7 +9,7 @@ comment les deux marchent ensemble.
 This page describes an experimental option of the `strata-nemochonk` engine in this fork. It is off by default. Since 25
 December 2026 the engine also contains the work of Makdok, which makes texts faster: its source is
 [Makdok/strata-c2-lite](https://github.com/Makdok/strata-c2-lite), and [this page](../c2-lite/HOW-IT-WORKS.md) explains it. How
-the two work together is explained [below](#together-with-the-c2-lite-engine).
+the two work together is explained [below](#together-with-the-c2-lite-engine). The fork now contains its version 0.2.
 
 ## Why
 
@@ -67,7 +67,7 @@ The same 1600x900 screenshot on 23 December 2026, same PC and settings. One run 
 "PC in use" means that a browser, music and a file sync were running. The option off was not measured in that state. One more
 request in that state, through the Strata server this time, had its first word after 8.5 s. All the answers were right.
 
-### With the c2-lite engine
+### With the c2-lite engine, version 0.1
 
 Same PC and same screenshot, on 25 December 2026, through the server, with `NCX_KV_MARGIN_MIB` at 256. One run per line,
 unless the line says otherwise. "First token" is the wait after sending the request. The numbers in brackets are the
@@ -86,7 +86,40 @@ The line "new code switched off" separates the two causes. The lighter file alon
 the code brings the rest. Over several hours of varied questions, this fork wrote at 56 tok/s on average with Compact and
 at 98 tok/s with C2-Lite.
 
-**When other programs use the card.** The engine keeps some memory of the card free while a conversation grows. The size
+### With the c2-lite engine, version 0.2
+
+Version 0.2 of Makdok's engine writes about 1.8 times as fast on this PC. Both versions were measured one after the other
+on the evening of 25 December 2026, with the settings of the table above. A browser, music, a chat program and a file sync
+were open, so version 0.1 is slower here than above.
+
+| This fork, C2-Lite | Short question, writing | 18,293 tokens, first token | 57,723 tokens, first token | Screenshot, first token |
+| --- | ---: | ---: | ---: | ---: |
+| With version 0.1 (one run) | 84 tok/s | 3.6 s (5,024) | 10.6 s (5,424) | 3.9 s |
+| **With version 0.2 (2 runs)** | **141 and 153 tok/s** | 3.9 and 3.6 s (4,737 and 5,047) | 11.5 and 10.6 s (5,003 and 5,433) | 4.0 and 3.7 s |
+
+**Why.** When a token needs an expert that is not on the card, the engine can copy it to the card, or let the processor
+compute it in the RAM. At each start, Strata and version 0.1 time the processor and the link between the card and the RAM.
+These are the medians on the test PC, for three experts:
+
+| Engine and model file | Starts | Copied to the card, from the speed of the link | Computed by the processor |
+| --- | ---: | ---: | ---: |
+| 0.1.85, Compact | 27 | **185 us** | 277 us |
+| This fork with version 0.1, C2-Lite | 19 | 226 us | **88 us** |
+
+Strata does not use the processor while it writes drafts when the link between the card and the RAM is fast, 18 GB/s or
+more. The link of this PC usually gives 24 to 31 GB/s. This was the right choice with Compact. Makdok's code for the
+processor is faster, and the recorded graphs of the card need it. Version 0.1 still followed the rule, so it used the older
+path on such a PC. Version 0.2 does not follow it for GGUF files.
+
+- The setting `NCX_SPEC_CPU=1` does the same with version 0.1: 151 and 147 tok/s with it, 65 and 81 without, in four
+  alternated runs with a context of 262,144 tokens and a margin of 1024.
+- While the model writes, about 12 of the 28 threads of the processor are busy, instead of one. With `NCX_CPU_EXPERTS=8`,
+  7 are busy and it writes at 134 tok/s (one run, version 0.1 with the setting).
+- Compact was not measured again. The changes of version 0.2 are for GGUF files only.
+
+### When other programs use the card
+
+The engine keeps some memory of the card free while a conversation grows. The size
 is `NCX_KV_MARGIN_MIB`, 256 in Makdok's settings. On the test PC this was not enough when another program took 1.9 GB of
 the card after the model was loaded. Windows moved a part of the model out of the card, although the driver still reported
 free memory:
@@ -124,6 +157,7 @@ These are the settings of the test PC, in the form of a Strata run config. The p
 
 - With the Compact pack: `NCX_PROFILE` is `0`, `--tmax 128 --cpu-experts 0` replaces `--tmax 64`, and
   `--spec 1 --dmtp5 gguf` is left out.
+- To leave more of the processor to other programs, add `"NCX_CPU_EXPERTS": "8"`.
 - What each variable does is listed in [Makdok's page](../c2-lite/HOW-IT-WORKS.md).
 - `c2-lite/start.ps1` gives the engine the same settings from `c2-lite/config.json`, but with a margin of 256 and without
   the images. The three `nemochonk_vision` keys go in `server` there, the variables in `engine_env` and the arguments in
@@ -177,7 +211,19 @@ With the option off, the answers are those of the engine without this change. Us
 length of the speculative drafts depends on measured time, so two runs of the same engine can otherwise differ by a few
 words.
 
-After the merge with the c2-lite engine:
+After the merge with version 0.2 of the c2-lite engine, with the C2-Lite file:
+
+- The `golden` command was run on three texts. The output is the same, byte for byte, as with version 0.1 when the processor's
+  help is forced on (`NCX_CPU_EXPERTS=14`, `NCX_CPU_ADMIT=2`). It was not compared with Makdok's own build of version 0.2.
+- 24 short questions and 8 images with known answers were asked again: 77 of 78 points, against 78 with version 0.1.
+  The missing point is chance: asked 20 times, that question gets the point 17 times with version 0.2 and 17 times with 0.1.
+  On a document of 108,402 tokens, 7 answers of 7 were right.
+- Images were sent in several ways: a screenshot, a second question about it, two images at once, an image inside a long
+  text, a request cut during an image, then a text and the same image again. The card read them all and no error came up.
+  One number asked from the long text was that of the next line, as with version 0.1 and the same file.
+- The five test files of the repository that name this engine pass: 146 tests, 1 skipped.
+
+After the first merge, with version 0.1:
 
 - The `golden` command was run on three texts with both model files. The output is the same as Makdok's, byte for byte.
 - The server tests (`terminal/serve`) were run on Windows: 3,681 tests, 3,582 passed, 95 skipped, 4 failed. Three of these
@@ -195,4 +241,4 @@ After the merge with the c2-lite engine:
   misread with the CPU encoder as well as with the swap. Both read a crop of the same screen correctly.
 - Tested on one PC only (Windows, one RTX 50 card). Other NVIDIA generations have not been tried. Makdok reports that the
   AMD build of this engine does not work with the c2-lite changes.
-- The merge was made with version 0.1 of Makdok's engine, of 24 December 2026.
+- The merge was made with version 0.2 of Makdok's engine, of 25 December 2026.

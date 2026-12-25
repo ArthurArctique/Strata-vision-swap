@@ -10,17 +10,19 @@ too small to hold it.** Two things are changed, for this model only. Everything 
 
 | RTX 5070 12 GB, i7-14700KF, 64 GB of RAM | Before, Compact file (38 GB) | This fork, same file | This fork, C2-Lite file (29 GB) |
 | --- | ---: | ---: | ---: |
-| First word after a 1600x900 screenshot | 46.8 s | 4.2 s | **3.7 s** |
-| First word after a text of 18,293 tokens | 8.2 s | 5.6 s | **3.6 s** |
-| Writing the answer to a short question | 49 tok/s | 54 tok/s | **94 tok/s** |
+| First word after a 1600x900 screenshot | 46.8 s | 4.2 s | **3.9 s** |
+| First word after a text of 18,293 tokens | 8.2 s | 5.6 s | **3.7 s** |
+| Writing the answer to a short question | 49 tok/s | 54 tok/s | **147 tok/s** |
 
-One run each, on Windows 11, 23 to 25 December 2026. "Before" is engine 0.1.93, without the image option for the
-screenshot. All of this is slower when other programs use the card.
+One run each, on Windows 11, 23 to 25 December 2026. The last column is the average of two runs, with a browser, music, a
+chat program and a file sync open. "Before" is engine 0.1.93, without the image option for the screenshot. All of this is
+slower when other programs use the card. With C2-Lite, about 12 of the 28 threads of this processor are busy while the
+model writes.
 
 **The lighter file.** It is a little less accurate than Compact. On 20,000 tokens of French biology texts, its first guess for
 the next token is right 61.8 % of the time, against 62.7 %. On a private test of 917 points (biology, physics, programs,
-images), it got 819 and Compact 860. The file alone gives about a quarter of the gain in writing: with the new code switched
-off, it writes at 61 tok/s.
+images), it got 819 and Compact 860. The file alone gives only a small part of the gain in writing: with the new code
+switched off, it writes at 61 tok/s.
 
 ### How it works
 
@@ -40,31 +42,35 @@ If the card cannot lend enough room, the processor reads the image as before.
 - *Reading.* Up to 32,768 tokens go through the model together, one layer at a time. An expert that is not on the card is
   sent there once for all of them, and not again for each small chunk.
 - *Writing.* The processor computes the missing experts in the RAM, where they already are, while the card computes its
-  own. The work of the card for one token is recorded once, then replayed.
+  own. The work of the card for one token is recorded once, then replayed. Since version 0.2 of Makdok's engine, this
+  works whatever the speed of the link between the card and the RAM. With version 0.1, a PC with a fast link (18 GB/s or
+  more, like this one) used an older path: it wrote at 84 tok/s on the same evening.
 - *Drafts.* A small part of the model proposes the next few tokens and the whole model checks them in one go. A wrong one
   is thrown away.
 - *Choice.* The experts that the conversation uses most are the ones that stay on the card.
 
 **Both together.** A question that comes with an image is read in these large passes too. Before it lends any room, the
-engine finishes the expert exchanges of the last answer, so that none of them lands in the place it has just lent. On
-three reference texts, this engine and Makdok's give the same output, byte for byte, with both files.
+engine finishes the expert exchanges of the last answer, so that none of them lands in the place it has just lent.
+[How this was checked](docs/NEMOCHONK_VISION_SWAP.md#checks).
 
 ### How to use it
 
 There is no ready-made download here, and the model files are not in this repository.
 
-1. [Build the engine](docs/NEMOCHONK.md#build).
+1. [Build the engine](docs/NEMOCHONK.md#build). If you built it here before 26 December 2026, build it again: it is
+   faster on many PCs.
 2. Download [the C2-Lite file](https://huggingface.co/nivhypyr/Contour-C2-Lite-NemoChonk-Nano-95B-A7B-GGUF), which has its
    own licence. For the images, also take `NemoChonk-Nano-95B-A7B-Vision.strata` from
    [Strata's pack](https://huggingface.co/strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata).
 3. Start it with `NCX_VISION_SWAP=1` and `--vision-mode cpu`: the image option is off by default.
    [All the settings used here](docs/NEMOCHONK_VISION_SWAP.md#settings).
 
-**Limits.** This was tested on one PC only. It is for NVIDIA cards: Makdok reports that the AMD build of this engine does
-not work with the c2-lite changes. For AMD, Intel or a Mac, use [Strata](https://github.com/Niko1221/Strata).
+**Limits.** This was tested on one PC only, with an RTX 50 card. For RTX 30 and 40 cards, Makdok checked the answers but
+could not measure the speed. The AMD build of this engine does not work with the c2-lite changes: for AMD, Intel or a Mac,
+use [Strata](https://github.com/Niko1221/Strata).
 
 **What is in it.** Strata `main` of 23 December 2026 (version 0.2.41, engine 0.1.93), Makdok's `c2-lite` branch of
-24 December (version 0.1, with its original commits) and the image option.
+25 December (version 0.2, with its original commits) and the image option.
 [See the difference with Strata](https://github.com/Niko1221/Strata/compare/main...ArthurArctique:Strata-vision-swap:main) ·
 [The images in detail, all the measurements and the limits](docs/NEMOCHONK_VISION_SWAP.md) ·
 [Makdok's engine in detail](c2-lite/HOW-IT-WORKS.md)
@@ -72,8 +78,8 @@ not work with the c2-lite changes. For AMD, Intel or a Mac, use [Strata](https:/
 ### Sources and thanks
 
 - **The faster engine: [Makdok/strata-c2-lite](https://github.com/Makdok/strata-c2-lite)**, by Makdok, MIT licence.
-  This fork contains its version 0.1 of 24 December 2026,
-  [commit `d5c324c1b`](https://github.com/Makdok/strata-c2-lite/commit/d5c324c1bb88672ac4b19dce4bf2475c592f387e).
+  This fork contains its version 0.2 of 25 December 2026,
+  [commit `77e9195b9`](https://github.com/Makdok/strata-c2-lite/commit/77e9195b9e97b997fec0693a8ef51cb1fdebe6f5).
   The code, its explanations and its tests are Makdok's, and the original commits are kept.
 - Makdok thanks gingertonik and LeandrosCatania ([#10480](https://github.com/Niko1221/Strata/issues/10480)) and brandostrong
   ([#10579](https://github.com/Niko1221/Strata/pull/10579)), who first showed that Strata's server can read long prompts in wide
@@ -86,8 +92,8 @@ not work with the c2-lite changes. For AMD, Intel or a Mac, use [Strata](https:/
 le modèle la remplit déjà : le moteur lui prête un instant la place des experts les moins utilisés, puis les remet
 exactement où ils étaient. Il contient aussi le moteur de [Makdok](https://github.com/Makdok/strata-c2-lite), qui lit et
 écrit les textes plus vite, surtout avec un fichier de modèle plus léger. Sur une carte de 12 Go, une grande capture
-d'écran demande environ 4 s au lieu de 47 s, et le texte s'écrit à 94 jetons par seconde au lieu de 49. En échange, le
-fichier léger est un peu moins précis.*
+d'écran demande environ 4 s au lieu de 47 s, et le texte s'écrit à 147 jetons par seconde au lieu de 49. En échange, le
+fichier léger est un peu moins précis, et le processeur travaille davantage pendant l'écriture.*
 
 ---
 
